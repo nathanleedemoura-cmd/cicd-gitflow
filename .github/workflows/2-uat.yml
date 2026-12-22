@@ -1,0 +1,49 @@
+# UAT — the uat branch and the UAT (test) wxO instance.
+#   Pull request into uat: a promotion check. Only dev (or prod, when merging a hotfix back
+#   down) may be promoted into uat, and dev's latest commit must have passed "1 · Dev".
+#   Merge into uat: deploy to the UAT instance and run the FULL test suite again.
+name: "2 · UAT"
+
+on:
+  pull_request:
+    branches: [uat]
+  push:
+    branches: [uat]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+  actions: read
+
+jobs:
+  promotion-check:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Only dev (or a hotfix coming back from prod) can be promoted to uat
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD: ${{ github.head_ref }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          case "$HEAD" in
+            dev)  wf=1-dev.yml ;;
+            prod) echo "✅ Merging prod back into uat (hotfix back-merge)" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0 ;;
+            *)    echo "❌ Only dev can be promoted to uat, not '$HEAD'" | tee -a "$GITHUB_STEP_SUMMARY"; exit 1 ;;
+          esac
+          passed=$(gh run list -R "${{ github.repository }}" --workflow "$wf" --commit "$SHA" --status success --json databaseId --jq length)
+          if [ "$passed" -gt 0 ]; then
+            echo "✅ dev ${SHA:0:7} passed 1 · Dev: ready for UAT" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "❌ dev ${SHA:0:7} has not passed 1 · Dev yet" | tee -a "$GITHUB_STEP_SUMMARY"; exit 1
+          fi
+
+  uat:
+    if: github.event_name != 'pull_request'
+    uses: ./.github/workflows/_deploy-and-evaluate.yml
+    with:
+      environment: uat
+      wxo_env_name: uat
+      tests: tests,tests/smoke
+    secrets: inherit

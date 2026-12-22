@@ -1,0 +1,25 @@
+# DEV — the dev branch and the dev wxO instance.
+#   Pull request into dev (from a feature/* branch): deploy the change to the dev instance and
+#   run the FULL test suite. This is the PR's required check: red = the PR can't be merged.
+#   Merge into dev: deploy again so the dev instance matches the dev branch.
+name: "1 · Dev"
+
+on:
+  pull_request:
+    branches: [dev]
+  push:
+    branches: [dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  dev:
+    uses: ./.github/workflows/_deploy-and-evaluate.yml
+    with:
+      environment: dev
+      wxo_env_name: dev
+      tests: tests,tests/smoke
+    secrets: inherit

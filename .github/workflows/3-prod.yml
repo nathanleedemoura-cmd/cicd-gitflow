@@ -1,0 +1,121 @@
+# PROD — the prod branch and the prod wxO instance.
+#   Pull request into prod: a promotion check. Only uat (after it passed "2 · UAT") or a
+#   hotfix/* branch may go to prod, and VERSION must be a new version. A hotfix is also
+#   deployed to the UAT instance and fully tested before it can merge.
+#   Merge into prod: create a DRAFT release vX.Y.Z (nothing is deployed yet).
+#   Publish that release: a person approves, then it deploys to prod and runs the smoke tests.
+# Rollback: run this workflow by hand with an earlier release tag.
+name: "3 · Prod"
+
+on:
+  pull_request:
+    branches: [prod]
+  push:
+    branches: [prod]
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to deploy (e.g. v1.0.0, for a rollback)"
+        required: true
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: read
+
+jobs:
+  # ---- pull request into prod ------------------------------------------------------------
+  promotion-check:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Only uat or a hotfix can go to prod, as a new version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD: ${{ github.head_ref }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          v="v$(tr -d '[:space:]' < VERSION)"
+          if gh release view "$v" -R "${{ github.repository }}" >/dev/null 2>&1; then
+            echo "❌ $v already exists: bump VERSION" | tee -a "$GITHUB_STEP_SUMMARY"; exit 1
+          fi
+          case "$HEAD" in
+            uat)
+              passed=$(gh run list -R "${{ github.repository }}" --workflow 2-uat.yml --commit "$SHA" --event push --status success --json databaseId --jq length)
+              if [ "$passed" -gt 0 ]; then
+                echo "✅ uat ${SHA:0:7} passed 2 · UAT: $v can go to prod" | tee -a "$GITHUB_STEP_SUMMARY"
+              else
+                echo "❌ uat ${SHA:0:7} has not passed 2 · UAT yet" | tee -a "$GITHUB_STEP_SUMMARY"; exit 1
+              fi ;;
+            hotfix/*) echo "✅ Hotfix $HEAD as $v (tested on UAT by the hotfix job)" | tee -a "$GITHUB_STEP_SUMMARY" ;;
+            *) echo "❌ Only uat or hotfix/* can go to prod, not '$HEAD'" | tee -a "$GITHUB_STEP_SUMMARY"; exit 1 ;;
+          esac
+
+  hotfix-test:
+    if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'hotfix/')
+    uses: ./.github/workflows/_deploy-and-evaluate.yml
+    with:
+      environment: uat
+      wxo_env_name: uat
+      tests: tests,tests/smoke
+    secrets: inherit
+
+  # ---- merged into prod --------------------------------------------------------------------
+  draft-release:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v="v$(tr -d '[:space:]' < VERSION)"
+          gh release create "$v" -R "${{ github.repository }}" --draft --target "${{ github.sha }}" \
+            --title "$v" --generate-notes
+          echo "📦 Draft release **$v** is ready. Publish it to deploy to prod (needs approval)." >> "$GITHUB_STEP_SUMMARY"
+      - name: Hotfix? Merge it back down
+        if: contains(github.event.head_commit.message, '/hotfix/')
+        run: |
+          r="${{ github.server_url }}/${{ github.repository }}"
+          {
+            echo "### 🔁 Hotfix merged: bring it back into the lower branches"
+            echo "- [Open PR prod → uat]($r/compare/uat...prod?expand=1&title=Back-merge+hotfix+into+uat)"
+            echo "- [Open PR prod → dev]($r/compare/dev...prod?expand=1&title=Back-merge+hotfix+into+dev)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # ---- release published (or rollback) -----------------------------------------------------
+  check-release:
+    if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.which.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: The release must come from the prod branch
+        id: which
+        run: |
+          tag="${{ github.event.release.tag_name || inputs.tag }}"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if git merge-base --is-ancestor "$(git rev-list -n1 "$tag")" origin/prod; then
+            echo "✅ $tag is on the prod branch" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "❌ $tag is not on the prod branch" | tee -a "$GITHUB_STEP_SUMMARY"; exit 1
+          fi
+
+  prod:
+    needs: check-release
+    uses: ./.github/workflows/_deploy-and-evaluate.yml
+    with:
+      environment: production
+      wxo_env_name: prod
+      tests: tests/smoke
+      ref: ${{ needs.check-release.outputs.tag }}
+    secrets: inherit

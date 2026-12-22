@@ -65,6 +65,16 @@ jobs:
       tests: tests,tests/smoke
     secrets: inherit
 
+  prod-gate:   # the required check on PRs into prod: promotion OK, and a hotfix passed its UAT tests
+    if: always() && github.event_name == 'pull_request'
+    needs: [promotion-check, hotfix-test]
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo "promotion-check: ${{ needs.promotion-check.result }} · hotfix-test: ${{ needs.hotfix-test.result }}"
+          [ "${{ needs.promotion-check.result }}" = success ] || exit 1
+          case "${{ needs.hotfix-test.result }}" in success|skipped) ;; *) exit 1 ;; esac
+
   # ---- merged into prod --------------------------------------------------------------------
   draft-release:
     if: github.event_name == 'push'

@@ -17,6 +17,19 @@ and runs the ADK evaluations (`orchestrate evaluations`) as the tests.
 Why prod is two steps: in wxO, tools go live as soon as they are imported (only agents have
 draft/live). So nothing is imported into prod until a person publishes the release and approves it.
 
+## Ship only some of what's in UAT (`release/*`)
+
+When UAT holds several changes and only some are ready:
+
+1. `git checkout -b release/1.2.0 origin/prod` — start from what prod has now.
+2. Bring in only what's ready: `git cherry-pick <commit>` for each change, or
+   `git checkout origin/uat -- <file>` for whole files. Bump `VERSION`.
+3. Open a **PR into `prod`**. It is deployed to the UAT instance and fully tested on its own.
+4. Merge → draft release → publish + approve → prod. Then merge the back-merge PRs
+   (`prod` → `uat`, `prod` → `dev`) linked in the run summary.
+
+Works best when each change lives in its own commits (and ideally its own files).
+
 ## Hotfix
 
 1. Branch `hotfix/x` off **`prod`**, fix, bump `VERSION` (patch), open a **PR into `prod`**.
